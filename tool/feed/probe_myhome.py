@@ -8,8 +8,16 @@ import urllib.request
 key = os.environ["LH_SERVICE_KEY"].strip()
 base = "https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList"
 q = urllib.parse.urlencode({"serviceKey": key, "numOfRows": 100, "pageNo": 1})
-with urllib.request.urlopen(f"{base}?{q}", timeout=30) as r:
-    raw = r.read().decode("utf-8")
+raw = None
+for attempt in range(3):
+    try:
+        with urllib.request.urlopen(f"{base}?{q}", timeout=90) as r:
+            raw = r.read().decode("utf-8")
+        break
+    except Exception as e:  # noqa: BLE001
+        print("attempt", attempt + 1, "failed:", type(e).__name__, str(e).replace(key, "***")[:120])
+if raw is None:
+    raise SystemExit(1)
 print("bytes", len(raw), "starts", raw[:60].replace(key, "***"))
 try:
     d = json.loads(raw)
