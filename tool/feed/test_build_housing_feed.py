@@ -59,5 +59,45 @@ class Test(unittest.TestCase):
         self.assertIsNone(b.ymd("2026.13.40"))
 
 
+MYHOME = [
+    # 가짜 예시: 마이홈 필드 이름 (실제 공고 아님). 공고 하나가 단지마다 한 줄씩.
+    {"pblancId": "900", "pblancNm": "20261207_[가짜] 부천시 행복주택 예비입주자 모집공고", "suplyInsttNm": "LH",
+     "suplyTyNm": "행복주택", "brtcNm": "경기도", "rcritPblancDe": "20261207", "beginDe": "20261221",
+     "endDe": "20261223", "url": "https://apply.lh.or.kr/m?900"},
+    {"pblancId": "900", "pblancNm": "20261207_[가짜] 부천시 행복주택 예비입주자 모집공고", "suplyInsttNm": "LH",
+     "suplyTyNm": "행복주택", "brtcNm": "경기도", "rcritPblancDe": "20261207", "beginDe": "20261221",
+     "endDe": "20261223", "url": "https://apply.lh.or.kr/m?900"},
+    {"pblancId": "901", "pblancNm": "[가짜] 청년 매입임대주택", "suplyInsttNm": "안양도시공사",
+     "suplyTyNm": "매입임대", "brtcNm": "전남광주통합특별시", "rcritPblancDe": "20261215", "beginDe": "20261228",
+     "endDe": "20270105", "url": "https://example.org/901"},
+    {"pblancId": "902", "pblancNm": "[가짜] 마감된 공고", "suplyInsttNm": "LH", "suplyTyNm": "국민임대",
+     "brtcNm": "서울특별시", "rcritPblancDe": "20261201", "endDe": "20261210", "url": "https://x/902"},
+]
+
+
+class TestMyhome(unittest.TestCase):
+    def test_group_and_fields(self):
+        items = b.myhome_items(MYHOME, b.date(2026, 12, 19))
+        ids = sorted(i["id"] for i in items)
+        self.assertEqual(ids, ["mh-900", "mh-901"])  # 같은 공고 두 줄은 하나로, 마감은 제외
+        x = next(i for i in items if i["id"] == "mh-901")
+        self.assertEqual(x["org"], "안양도시공사")
+        self.assertEqual(x["region"], "전남광주")
+        self.assertEqual(x["applyStart"], "2026-12-28")
+        self.assertEqual(x["targets"], ["청년"])
+
+    def test_merge_drops_same_title_from_lh(self):
+        mh = b.myhome_items(MYHOME, b.date(2026, 12, 19))
+        lh = [{"id": "lh-1", "title": "[가짜] 부천시 행복주택 예비입주자 모집공고", "postedAt": "2026-12-07"},
+              {"id": "lh-2", "title": "[가짜] LH 에만 있는 공고", "postedAt": "2026-12-18"}]
+        merged = b.merge(mh, lh)
+        self.assertEqual(sorted(i["id"] for i in merged), ["lh-2", "mh-900", "mh-901"])
+
+    def test_build_with_both(self):
+        feed = b.build(b.find_list(SAMPLE), datetime(2026, 12, 19, 9, tzinfo=b.KST), MYHOME)
+        self.assertIn("마이홈포털", feed["source"])
+        self.assertEqual(len(feed["items"]), 4)  # 마이홈 2 + LH 2
+
+
 if __name__ == "__main__":
     unittest.main()
