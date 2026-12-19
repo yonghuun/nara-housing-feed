@@ -1,0 +1,46 @@
+# 청년 주택 공고 목록을 3시간마다 새로 만들어 GitHub Pages 에 올립니다.
+# 공개 '공고 저장소'의 .github/workflows/housing-feed.yml 로 복사해서 씁니다 (tool/feed/README.md).
+name: housing-feed
+
+on:
+  schedule:
+    - cron: "17 */3 * * *" # 3시간마다 (UTC, 정각 혼잡을 피해 17분)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 검증
+        run: python3 -I tool/feed/test_build_housing_feed.py
+      - name: 공고 받기
+        env:
+          LH_SERVICE_KEY: ${{ secrets.LH_SERVICE_KEY }}
+        run: python3 tool/feed/build_housing_feed.py public/housing.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  # 받기에 실패하면 여기까지 오지 않아 이전에 올린 목록이 그대로 남습니다.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
