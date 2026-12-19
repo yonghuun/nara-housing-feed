@@ -109,5 +109,48 @@ class TestMyhome(unittest.TestCase):
         self.assertEqual(len(feed["items"]), 4)  # 마이홈 2 + LH 2
 
 
+SH_RSS = """<?xml version="1.0" encoding="EUC-KR"?><rss version="2.0"><channel><title>t</title>
+<item><title>[가짜] 청년 매입임대주택 입주자 모집 공고</title><link>https://www.i-sh.co.kr/x/view.do?seq=11</link>
+<pubDate>Fri, 18 Dec 2026 08:19:21 +0900</pubDate></item>
+<item><title>[가짜] 행복주택 예비 2차 당첨자 발표</title><link>https://www.i-sh.co.kr/x/view.do?seq=12</link>
+<pubDate>Fri, 18 Dec 2026 08:19:21 +0900</pubDate></item>
+<item><title>[가짜] 오래된 모집 공고</title><link>https://www.i-sh.co.kr/x/view.do?seq=13</link>
+<pubDate>Mon, 01 Sep 2026 08:00:00 +0900</pubDate></item>
+</channel></rss>"""
+
+GH_HTML = """<table><tbody>
+<tr><td>1</td><td>장기전세</td><td><a href="#a" class="text_cut" data-previewYn="N" data-pbancNo="931" data-pbancKndCd="01"
+ data-bizTyNm="장기전세">[가짜] 장기전세주택 예비입주자 모집</a></td><td>안산시<td>파일</td><td>2026-12-11</td><td>2026-12-24<td>공고중<td>일반공고</td><td>1</td></tr>
+<tr><td>2</td><td>매입임대</td><td><a href="#a" data-pbancNo="855" data-pbancKndCd="01" data-bizTyNm="매입임대">[가짜] 청년 매입임대 모집</a></td>
+<td>경기도<td>파일</td><td>2026-11-27</td><td>2026-12-11<td>접수마감<td>확인</td><td>1</td></tr>
+<tr><td>3</td><td>매입임대</td><td><a href="#a" data-pbancNo="852" data-pbancKndCd="01" data-bizTyNm="매입임대">&#039;26년 [가짜] 상시 모집</a></td>
+<td>경기도<td>파일</td><td>2026-11-13</td><td>-<td>-<td>확인</td><td>1</td></tr>
+<tr><td>4</td><td>매입임대</td><td><a href="#a" data-pbancNo="792" data-pbancKndCd="01" data-bizTyNm="매입임대">[가짜] 오래된 상시 모집</a></td>
+<td>경기도<td>파일</td><td>2026-05-15</td><td>-<td>-<td>확인</td><td>1</td></tr>
+</tbody></table>"""
+
+
+class TestShGh(unittest.TestCase):
+    def test_sh_rss_only_recruitment_recent(self):
+        items = b.sh_items(SH_RSS, b.date(2026, 12, 19))
+        self.assertEqual([i["id"] for i in items], ["sh-11"])
+        self.assertEqual(items[0]["region"], "서울")
+        self.assertEqual(items[0]["targets"], ["청년"])
+        self.assertEqual(items[0]["kind"], "매입임대")
+        self.assertIsNone(items[0]["applyEnd"])
+
+    def test_gh_list(self):
+        items = b.gh_items(GH_HTML, "sr7150", b.date(2026, 12, 19))
+        self.assertEqual([i["id"] for i in items], ["gh-931", "gh-852"])  # 접수마감·오래된 상시 모집 제외
+        self.assertEqual(items[0]["applyEnd"], "2026-12-24")
+        self.assertTrue(items[0]["url"].endswith("pbancNo=931&pbancKndCd=01"))
+        self.assertEqual(items[1]["title"], "'26년 [가짜] 상시 모집")  # HTML 엔티티 풀기
+
+    def test_merge_dedupes_within_and_across(self):
+        a = [{"id": "a", "title": "같은 공고"}]
+        bb = [{"id": "b1", "title": "같은 공고"}, {"id": "b2", "title": "다른 공고"}, {"id": "b3", "title": "다른 공고"}]
+        self.assertEqual([i["id"] for i in b.merge(a, bb)], ["a", "b2"])
+
+
 if __name__ == "__main__":
     unittest.main()

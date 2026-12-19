@@ -5,6 +5,10 @@
 - 마이홈포털 공공주택 모집공고(국토교통부, 공공데이터포털 15108420): LH + 지방 공사. 접수 시작·마감일이 있어 주 출처.
 - LH 분양임대공고문(공공데이터포털 15058530): 마이홈에 아직 없는 LH 공고를 보태는 용도.
 두 API 모두 같은 공공데이터포털 인증키(LH_SERVICE_KEY)를 씁니다.
+- SH(서울주택도시개발공사) 공식 RSS: '모집' 공고만 (당첨자 발표·안내문 제외).
+- GH(경기주택도시공사) 주택청약·임대센터 목록(apply.gh.or.kr, robots.txt 허용): 임대주택·매입임대 목록.
+공식 채널(API·RSS)이 있으면 그것만 쓰고, robots.txt 가 막은 곳(www.gh.or.kr 등)은 읽지 않습니다.
+웹에서 읽는 것은 3시간에 한 번, 제목·날짜·상태·원문 링크만 저장하고 본문·첨부파일은 옮기지 않습니다.
 GitHub Actions 가 몇 시간마다 실행하고, 결과를 GitHub Pages 에 올립니다 (tool/feed/README.md).
 
   LH_SERVICE_KEY=... python3 tool/feed/build_housing_feed.py public/housing.json
@@ -15,8 +19,11 @@ GitHub Actions 가 몇 시간마다 실행하고, 결과를 GitHub Pages 에 올
 """
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
+import xml.etree.ElementTree as ET
 import sys
 import urllib.parse
 import urllib.request
@@ -24,6 +31,11 @@ from datetime import date, datetime, timedelta, timezone
 
 LH_URL = "https://apis.data.go.kr/B552555/lhLeaseNoticeInfo1/lhLeaseNoticeInfo1"
 MYHOME_URL = "https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList"
+SH_RSS = "https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/rss/rssNoticeWrite.do"
+GH_BASE = "https://apply.gh.or.kr/sb/sr"
+GH_LISTS = [("sr7150", "selectPbancRentHouseList.do"), ("sr7155", "selectPbancRentHouseList.do")]  # 임대주택, 매입임대
+# 누가 읽는지 밝힙니다 (사이트 운영자가 연락할 수 있도록)
+UA = "nara-housing-feed/1.0 (+https://github.com/yonghuun/nara-housing-feed)"
 KST = timezone(timedelta(hours=9))
 
 # 시·도 이름을 앱의 짧은 이름으로 (lib/future/housing_feed.dart 의 regions 와 같아야 함)
@@ -125,6 +137,96 @@ def get_json(url: str, tries: int = 3, timeout: int = 90):
     raise RuntimeError(f"요청 실패: {type(last).__name__}")  # 키가 들어간 주소는 출력하지 않음
 
 
+def get_text(url: str, encoding: str = "utf-8", tries: int = 3, timeout: int = 60) -> str:
+    last = None
+    for _ in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                return res.read().decode(encoding, errors="replace")
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise RuntimeError(f"요청 실패: {type(last).__name__}")
+
+
+KINDS = ["청년안심주택", "행복주택", "사회주택", "매입임대", "전세임대", "장기전세", "국민임대", "영구임대", "통합공공임대", "공공임대", "기숙사"]
+SKIP_WORDS = ("발표", "당첨", "결과", "안내문", "선정", "계약", "경쟁률", "감정평가", "동호배정", "입주안내")
+
+
+def kind_of(title: str) -> str:
+    return next((k for k in KINDS if k in title.replace(" ", "")), "")
+
+
+def sh_items(xml_text: str, today: date, days: int = 45) -> list[dict]:
+    """SH 공식 RSS: '모집' 공고만, 최근 [days]일. 마감일은 RSS 에 없어 비워 둡니다."""
+    xml_text = re.sub(r"<\?xml[^>]*\?>", "", xml_text, count=1)
+    root = ET.fromstring(xml_text)
+    out = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        if not title or not link or "모집" not in title or any(w in title for w in SKIP_WORDS):
+            continue
+        try:
+            posted = datetime.strptime((it.findtext("pubDate") or "")[:25].strip(), "%a, %d %b %Y %H:%M:%S").date()
+        except ValueError:
+            continue
+        if (today - posted).days > days:
+            continue
+        seq = re.search(r"seq=(\d+)", link)
+        kind = kind_of(title)
+        out.append({
+            "id": f"sh-{seq.group(1) if seq else abs(hash(link))}",
+            "title": title,
+            "org": "SH",
+            "kind": kind,
+            "region": "서울",
+            "targets": targets_of(title, kind),
+            "postedAt": posted.isoformat(),
+            "applyStart": None,
+            "applyEnd": None,
+            "url": link,
+        })
+    return out
+
+
+def gh_items(page_html: str, list_code: str, today: date, days_without_end: int = 60) -> list[dict]:
+    """GH 청약센터 목록 표: 번호·유형·제목·지역·공고일·마감일·상태.
+    마감된 것은 빼고, 마감일이 없는 상시 모집은 공고 후 [days_without_end]일까지만."""
+    out = []
+    for row in re.findall(r"<tr>([\s\S]*?)</tr>", page_html):
+        a = re.search(r'data-pbancNo="(\d+)"[\s\S]*?data-pbancKndCd="(\w+)"[\s\S]*?data-bizTyNm="([^"]*)"[^>]*>([\s\S]*?)</a>', row)
+        if not a:
+            continue
+        cells = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", c)).strip()
+                 for c in re.findall(r"<td[^>]*>([\s\S]*?)(?=<td|$)", row)]
+        cells = [c for c in cells if c]
+        dates = [c for c in cells if re.fullmatch(r"\d{4}-\d{2}-\d{2}", c)]
+        status = next((c for c in cells if c in ("공고중", "접수중", "접수마감", "마감", "-")), "")
+        if status in ("접수마감", "마감"):
+            continue
+        end = dates[1] if len(dates) > 1 else None
+        if end and date.fromisoformat(end) < today:
+            continue
+        if not end and (not dates or (today - date.fromisoformat(dates[0])).days > days_without_end):
+            continue
+        title = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", a.group(4))).strip())
+        kind = a.group(3).strip() or kind_of(title)
+        out.append({
+            "id": f"gh-{a.group(1)}",
+            "title": title,
+            "org": "GH",
+            "kind": kind,
+            "region": "경기",
+            "targets": targets_of(title, kind),
+            "postedAt": dates[0] if dates else None,
+            "applyStart": None,
+            "applyEnd": end,
+            "url": f"{GH_BASE}/{list_code}/selectPbancDetailView.do?pbancNo={a.group(1)}&pbancKndCd={a.group(2)}",
+        })
+    return out
+
+
 def fetch_myhome(key: str, page_size: int = 100, max_pages: int = 10) -> list[dict]:
     rows: list[dict] = []
     for page in range(1, max_pages + 1):
@@ -186,10 +288,17 @@ def norm_title(t: str) -> str:
     return "".join(ch for ch in t if ch.isalnum())
 
 
-def merge(primary: list[dict], extra: list[dict]) -> list[dict]:
-    """마이홈 항목을 기본으로 두고, 같은 제목이 없는 LH 항목만 보탭니다."""
-    seen = {norm_title(i["title"]) for i in primary}
-    return primary + [i for i in extra if norm_title(i["title"]) not in seen]
+def merge(primary: list[dict], *extras: list[dict]) -> list[dict]:
+    """앞의 출처를 우선하고, 뒤 출처는 같은 제목이 없는 것만 보탭니다."""
+    out = list(primary)
+    seen = {norm_title(i["title"]) for i in out}
+    for extra in extras:
+        for i in extra:
+            k = norm_title(i["title"])
+            if k not in seen:
+                seen.add(k)
+                out.append(i)
+    return out
 
 
 def fetch_lh(key: str, days: int = 60, page_size: int = 100, max_pages: int = 5) -> list[dict]:
@@ -219,14 +328,16 @@ def lh_items(rows: list[dict]) -> list[dict]:
     return list(items.values())
 
 
-def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None) -> dict:
+def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None,
+          sh: list[dict] | None = None, gh: list[dict] | None = None) -> dict:
     lh = lh_items(rows)
     mh = myhome_items(myhome_rows or [], now.date())
-    items = merge(mh, lh)
+    items = merge(mh, lh, gh or [], sh or [])
+    names = [n for n, part in (("마이홈포털", mh), ("LH", lh), ("GH", gh), ("SH", sh)) if part]
     return {
         "version": 1,
         "updatedAt": now.isoformat(timespec="seconds"),
-        "source": "마이홈포털(국토교통부) · LH 청약플러스" if mh else "LH 청약플러스 (공공데이터포털)",
+        "source": " · ".join(names) or "LH 청약플러스 (공공데이터포털)",
         "items": sorted(items, key=lambda i: i["postedAt"] or "", reverse=True),
     }
 
@@ -248,7 +359,19 @@ def main(argv: list[str]) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"LH 실패: {e}", file=sys.stderr)
         rows = []
-    feed = build(rows, datetime.now(KST), mh_rows)
+    today = datetime.now(KST).date()
+    sh: list[dict] = []
+    try:
+        sh = sh_items(get_text(SH_RSS, encoding="euc-kr"), today)
+    except Exception as e:  # noqa: BLE001
+        print(f"SH 실패: {e}", file=sys.stderr)
+    gh: list[dict] = []
+    for code, page in GH_LISTS:
+        try:
+            gh += gh_items(get_text(f"{GH_BASE}/{code}/{page}"), code, today)
+        except Exception as e:  # noqa: BLE001
+            print(f"GH {code} 실패: {e}", file=sys.stderr)
+    feed = build(rows, datetime.now(KST), mh_rows, sh, gh)
     if not feed["items"]:
         print("공고를 하나도 받지 못했습니다. 키 승인 여부와 응답 형식을 확인하세요.", file=sys.stderr)
         return 1
@@ -258,7 +381,7 @@ def main(argv: list[str]) -> int:
     orgs = {}
     for i in feed["items"]:
         orgs[i["org"]] = orgs.get(i["org"], 0) + 1
-    print(f"{out}: 공고 {len(feed['items'])}개 (마이홈 {len(mh_rows)}줄, LH {len(rows)}줄) 기관별 {orgs}")
+    print(f"{out}: 공고 {len(feed['items'])}개 (마이홈 {len(mh_rows)}줄, LH {len(rows)}줄, SH {len(sh)}, GH {len(gh)}) 기관별 {orgs}")
     return 0
 
 
