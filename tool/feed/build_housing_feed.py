@@ -143,12 +143,16 @@ def fetch_myhome(key: str, page_size: int = 100, max_pages: int = 10) -> list[di
 def myhome_items(rows: list[dict], today: date) -> list[dict]:
     """마이홈은 공고 하나가 단지마다 한 줄씩 옵니다. 공고 ID 로 묶어 한 항목으로."""
     groups: dict[str, list[dict]] = {}
+    # 정정공고가 나오면 원래 공고(beforePblancId)는 빼고 정정공고만 남깁니다.
+    replaced = {str(r.get("beforePblancId") or "").strip() for r in rows} - {""}
     for r in rows:
         pid = str(r.get("pblancId") or "").strip()
         if pid:
             groups.setdefault(pid, []).append(r)
     out = []
     for pid, rs in groups.items():
+        if pid in replaced:
+            continue
         r = rs[0]
         title = (r.get("pblancNm") or "").strip()
         url = (r.get("url") or r.get("pcUrl") or "").strip()

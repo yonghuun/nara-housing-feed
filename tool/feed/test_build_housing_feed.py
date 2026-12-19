@@ -93,6 +93,13 @@ class TestMyhome(unittest.TestCase):
         merged = b.merge(mh, lh)
         self.assertEqual(sorted(i["id"] for i in merged), ["lh-2", "mh-900", "mh-901"])
 
+    def test_correction_replaces_original(self):
+        rows = MYHOME + [{"pblancId": "903", "beforePblancId": "901", "pblancNm": "[가짜] 청년 매입임대주택 정정",
+                          "suplyInsttNm": "안양도시공사", "suplyTyNm": "매입임대", "brtcNm": "경기도",
+                          "rcritPblancDe": "20261218", "endDe": "20270105", "url": "https://example.org/903"}]
+        ids = sorted(i["id"] for i in b.myhome_items(rows, b.date(2026, 12, 19)))
+        self.assertEqual(ids, ["mh-900", "mh-903"])
+
     def test_build_with_both(self):
         feed = b.build(b.find_list(SAMPLE), datetime(2026, 12, 19, 9, tzinfo=b.KST), MYHOME)
         self.assertIn("마이홈포털", feed["source"])
