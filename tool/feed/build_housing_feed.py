@@ -181,6 +181,8 @@ def myhome_items(rows: list[dict], today: date) -> list[dict]:
 def norm_title(t: str) -> str:
     """중복 비교용: 공백·기호·날짜 접두어를 뺀 제목"""
     t = t.split("_", 1)[1] if t[:8].isdigit() and "_" in t[:10] else t
+    for mark in ("[정정공고]", "[정정]", "(정정공고)", "(정정)"):
+        t = t.replace(mark, "")
     return "".join(ch for ch in t if ch.isalnum())
 
 

@@ -93,6 +93,9 @@ class TestMyhome(unittest.TestCase):
         merged = b.merge(mh, lh)
         self.assertEqual(sorted(i["id"] for i in merged), ["lh-2", "mh-900", "mh-901"])
 
+    def test_correction_mark_ignored_when_merging(self):
+        self.assertEqual(b.norm_title("[정정공고]2026 하남시 장기전세"), b.norm_title("2026 하남시 장기전세"))
+
     def test_correction_replaces_original(self):
         rows = MYHOME + [{"pblancId": "903", "beforePblancId": "901", "pblancNm": "[가짜] 청년 매입임대주택 정정",
                           "suplyInsttNm": "안양도시공사", "suplyTyNm": "매입임대", "brtcNm": "경기도",
