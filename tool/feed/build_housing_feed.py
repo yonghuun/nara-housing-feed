@@ -37,8 +37,13 @@ GH_LISTS = [("sr7150", "selectPbancRentHouseList.do"), ("sr7155", "selectPbancRe
 # 누가 읽는지 밝힙니다 (사이트 운영자가 연락할 수 있도록)
 UA = "nara-housing-feed/1.0 (+https://github.com/yonghuun/nara-housing-feed)"
 KST = timezone(timedelta(hours=9))
-# 직전에 올린 목록. 한 출처가 실패하면 그 출처 공고는 여기서 그대로 가져옵니다.
-PREV_URL = os.environ.get("PREV_FEED_URL", "https://yonghuun.github.io/nara-housing-feed/housing.json")
+# 직전 목록. 한 출처가 실패하면 그 출처 공고는 여기서 그대로 가져옵니다. 앞의 주소부터 시도합니다.
+# 1) Mac 수집 결과 (릴리스 'data' 의 housing.json, tool/feed/mac/): 공공데이터포털이 해외(GitHub 서버) 접속을
+#    받지 않을 때가 있어 국내 Mac 에서 받은 것. 2) 마지막으로 Pages 에 올린 목록.
+PREV_URLS = [u for u in os.environ.get("PREV_FEED_URLS", ",".join([
+    "https://github.com/yonghuun/nara-housing-feed/releases/download/data/housing.json",
+    "https://yonghuun.github.io/nara-housing-feed/housing.json",
+])).split(",") if u.strip()]
 # 출처별 공고 id 접두어 (실패한 출처의 직전 공고를 고를 때 씀)
 SOURCE_PREFIX = {"마이홈포털": "mh-", "LH": "lh-", "GH": "gh-", "SH": "sh-"}
 
@@ -374,13 +379,16 @@ def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None
     return feed
 
 
-def load_prev(url: str = PREV_URL) -> list[dict]:
-    """직전에 올린 목록의 공고. 못 받으면 빈 목록 (처음 실행 등)."""
-    try:
-        return list((get_json(url, tries=2, timeout=30) or {}).get("items") or [])
-    except Exception as e:  # noqa: BLE001
-        print(f"직전 목록 못 받음: {e}", file=sys.stderr)
-        return []
+def load_prev(urls: list[str] | None = None) -> list[dict]:
+    """직전 목록의 공고 ([PREV_URLS] 중 처음 받아지는 것). 모두 못 받으면 빈 목록 (처음 실행 등)."""
+    for url in urls or PREV_URLS:
+        try:
+            items = list((get_json(url.strip(), tries=2, timeout=30) or {}).get("items") or [])
+            if items:
+                return items
+        except Exception as e:  # noqa: BLE001
+            print(f"직전 목록 못 받음 ({url.strip()}): {e}", file=sys.stderr)
+    return []
 
 
 def main(argv: list[str]) -> int:

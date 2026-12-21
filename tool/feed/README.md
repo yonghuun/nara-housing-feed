@@ -21,6 +21,16 @@
   한 출처가 실패하면 그 출처는 직전에 올린 목록(`PREV_FEED_URL`, 기본 Pages 주소)의 공고를 유지하고(마감 지난 것은 뺌),
   결과 파일에 `"stale": ["마이홈포털", …]` 를 적고, Actions 화면에 노란 경고를 남깁니다. 모든 출처가 비면 실패로 끝나 이전 목록이 그대로 남습니다.
 
+## 국내 Mac 수집 (2026-12-21~)
+
+공공데이터포털(마이홈·LH)이 GitHub 서버(해외)의 접속을 받지 않아 마이홈·LH 공고가 빠지는 일이 생겨서,
+국내 Mac 에서도 받습니다. GitHub 작업은 그대로 3시간마다 돌고, 못 받은 출처는 Mac 결과를 이어받습니다.
+
+- `mac/collect.sh`: 키체인의 인증키로 모든 출처를 받아 공개 저장소 릴리스 `data` 의 `housing.json` 으로 올리고 GitHub 작업을 실행
+- `mac/install.sh`: launchd 예약 설치 (3시간마다, 로그 `~/Library/Logs/nara-housing-feed.log`). `install.sh remove` 로 지움
+- 인증키는 키체인에만: `security add-generic-password -s nara-housing-feed -a LH_SERVICE_KEY -w` (입력은 직접)
+- Mac 이 꺼져 있거나 잠자는 동안은 마지막 Mac 결과를 유지하고(마감 지난 것은 뺌) SH·GH 만 새로 받습니다. 깨어나면 바로 다시 받습니다.
+
 ## 처음 한 번 설정 (계정이 필요한 단계는 직접)
 
 1. **인증키**: 공공데이터포털(data.go.kr) 가입 → 'LH 분양임대공고문 조회 서비스' 활용신청 → 마이페이지에서 일반 인증키(Decoding) 확인.
