@@ -15,7 +15,7 @@ cat > "$PLIST" <<PL
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>/bin/bash</string><string>$SCRIPT</string></array>
   <key>StartInterval</key><integer>10800</integer>
-  <key>RunAtLoad</key><true/>
+  <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>$HOME/Library/Logs/nara-housing-feed.log</string>
   <key>StandardErrorPath</key><string>$HOME/Library/Logs/nara-housing-feed.log</string>
 </dict>
