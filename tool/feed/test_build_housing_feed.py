@@ -178,6 +178,13 @@ class TestCarryOver(unittest.TestCase):
         self.assertEqual(feed["stale"], ["마이홈포털"])
         self.assertIn("마이홈포털", feed["source"])
 
+    def test_fresh_carry_not_marked_stale(self):
+        from datetime import date
+        now = datetime(2026, 12, 21, 14, 0, tzinfo=b.KST)
+        carried = {"GH": []}
+        feed = b.build([], now, [], sh=[self.PREV[2]], carried=carried, stale=[])
+        self.assertNotIn("stale", feed)
+
     def test_no_stale_key_when_all_ok(self):
         feed = b.build([], datetime(2026, 12, 21, tzinfo=b.KST), [], sh=[self.PREV[2]])
         self.assertNotIn("stale", feed)

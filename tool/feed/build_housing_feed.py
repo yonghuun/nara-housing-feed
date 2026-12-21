@@ -359,8 +359,9 @@ def carry_over(prev_items: list[dict], source: str, today: date) -> list[dict]:
 
 def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None,
           sh: list[dict] | None = None, gh: list[dict] | None = None,
-          carried: dict[str, list[dict]] | None = None) -> dict:
-    """[carried] 는 받기에 실패한 출처 이름 → 직전 목록에서 유지할 공고. 그 출처는 'stale' 에 적습니다."""
+          carried: dict[str, list[dict]] | None = None, stale: list[str] | None = None) -> dict:
+    """[carried] 는 받기에 실패한 출처 이름 → 직전 목록에서 유지할 공고.
+    [stale] 은 앱에 '업데이트가 늦어지고 있어요'로 알릴 출처 (주지 않으면 carried 의 출처 전부)."""
     carried = carried or {}
     lh = lh_items(rows) + carried.get("LH", [])
     mh = myhome_items(myhome_rows or [], now.date()) + carried.get("마이홈포털", [])
@@ -374,21 +375,31 @@ def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None
         "source": " · ".join(names) or "LH 청약플러스 (공공데이터포털)",
         "items": sorted(items, key=lambda i: i["postedAt"] or "", reverse=True),
     }
-    if carried:
-        feed["stale"] = [n for n in SOURCE_PREFIX if n in carried]  # 이번에 못 받아 직전 공고를 유지한 출처
+    stale = [n for n in SOURCE_PREFIX if n in carried] if stale is None else [n for n in SOURCE_PREFIX if n in stale]
+    if stale:
+        feed["stale"] = stale  # 이번에 못 받았고, 이어받은 공고도 오래된 출처
     return feed
 
 
-def load_prev(urls: list[str] | None = None) -> list[dict]:
-    """직전 목록의 공고 ([PREV_URLS] 중 처음 받아지는 것). 모두 못 받으면 빈 목록 (처음 실행 등)."""
+# 이어받은 목록이 이보다 최근에 만들어졌으면 앱에 '늦어지고 있어요'를 띄우지 않습니다 (Mac 이 방금 받은 경우 등).
+FRESH = timedelta(hours=6)
+
+
+def load_prev(urls: list[str] | None = None) -> tuple[list[dict], datetime | None]:
+    """직전 목록의 공고와 만든 시각 ([PREV_URLS] 중 처음 받아지는 것). 모두 못 받으면 ([], None) (처음 실행 등)."""
     for url in urls or PREV_URLS:
         try:
-            items = list((get_json(url.strip(), tries=2, timeout=30) or {}).get("items") or [])
+            d = get_json(url.strip(), tries=2, timeout=30) or {}
+            items = list(d.get("items") or [])
             if items:
-                return items
+                try:
+                    at = datetime.fromisoformat(d.get("updatedAt") or "")
+                except ValueError:
+                    at = None
+                return items, at
         except Exception as e:  # noqa: BLE001
             print(f"직전 목록 못 받음 ({url.strip()}): {e}", file=sys.stderr)
-    return []
+    return [], None
 
 
 def main(argv: list[str]) -> int:
@@ -426,13 +437,16 @@ def main(argv: list[str]) -> int:
             if "GH" not in failed:
                 failed.append("GH")
     carried: dict[str, list[dict]] = {}
+    stale: list[str] = []
     if failed:
-        prev = load_prev()
+        prev, prev_at = load_prev()
         carried = {n: carry_over(prev, n, today) for n in failed}
+        fresh = prev_at is not None and datetime.now(KST) - prev_at < FRESH
+        stale = [] if fresh else failed
         kept = ", ".join(f"{n} {len(v)}개" for n, v in carried.items())
         # GitHub Actions 화면에 노란 경고로 보입니다 (실행은 성공으로 끝나도 놓치지 않도록).
-        print(f"::warning::받기 실패 → 직전 공고 유지: {kept}")
-    feed = build(rows, datetime.now(KST), mh_rows, sh, gh, carried)
+        print(f"::warning::받기 실패 → 직전 공고 유지{' (최근 목록이라 앱에는 안내 안 함)' if fresh else ''}: {kept}")
+    feed = build(rows, datetime.now(KST), mh_rows, sh, gh, carried, stale)
     if not feed["items"]:
         print("공고를 하나도 받지 못했습니다. 키 승인 여부와 응답 형식을 확인하세요.", file=sys.stderr)
         return 1
