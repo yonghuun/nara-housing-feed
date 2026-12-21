@@ -37,6 +37,10 @@ GH_LISTS = [("sr7150", "selectPbancRentHouseList.do"), ("sr7155", "selectPbancRe
 # 누가 읽는지 밝힙니다 (사이트 운영자가 연락할 수 있도록)
 UA = "nara-housing-feed/1.0 (+https://github.com/yonghuun/nara-housing-feed)"
 KST = timezone(timedelta(hours=9))
+# 직전에 올린 목록. 한 출처가 실패하면 그 출처 공고는 여기서 그대로 가져옵니다.
+PREV_URL = os.environ.get("PREV_FEED_URL", "https://yonghuun.github.io/nara-housing-feed/housing.json")
+# 출처별 공고 id 접두어 (실패한 출처의 직전 공고를 고를 때 씀)
+SOURCE_PREFIX = {"마이홈포털": "mh-", "LH": "lh-", "GH": "gh-", "SH": "sh-"}
 
 # 시·도 이름을 앱의 짧은 이름으로 (lib/future/housing_feed.dart 의 regions 와 같아야 함)
 REGION = {
@@ -328,18 +332,55 @@ def lh_items(rows: list[dict]) -> list[dict]:
     return list(items.values())
 
 
+def carry_over(prev_items: list[dict], source: str, today: date) -> list[dict]:
+    """받기에 실패한 출처는 직전 목록의 그 출처 공고를 유지합니다 (마감일이 지난 것은 뺌).
+
+    실패한 출처를 빈 목록으로 올리면 앱에서 공고가 사라졌다가, 다음에 다시 나타날 때 전부 '새 공고'가 됩니다.
+    """
+    prefix = SOURCE_PREFIX[source]
+    out = []
+    for i in prev_items:
+        if not str(i.get("id", "")).startswith(prefix):
+            continue
+        end = i.get("applyEnd")
+        try:
+            if end and date.fromisoformat(end) < today:
+                continue
+        except ValueError:
+            pass
+        out.append(i)
+    return out
+
+
 def build(rows: list[dict], now: datetime, myhome_rows: list[dict] | None = None,
-          sh: list[dict] | None = None, gh: list[dict] | None = None) -> dict:
-    lh = lh_items(rows)
-    mh = myhome_items(myhome_rows or [], now.date())
-    items = merge(mh, lh, gh or [], sh or [])
+          sh: list[dict] | None = None, gh: list[dict] | None = None,
+          carried: dict[str, list[dict]] | None = None) -> dict:
+    """[carried] 는 받기에 실패한 출처 이름 → 직전 목록에서 유지할 공고. 그 출처는 'stale' 에 적습니다."""
+    carried = carried or {}
+    lh = lh_items(rows) + carried.get("LH", [])
+    mh = myhome_items(myhome_rows or [], now.date()) + carried.get("마이홈포털", [])
+    gh = (gh or []) + carried.get("GH", [])
+    sh = (sh or []) + carried.get("SH", [])
+    items = merge(mh, lh, gh, sh)
     names = [n for n, part in (("마이홈포털", mh), ("LH", lh), ("GH", gh), ("SH", sh)) if part]
-    return {
+    feed = {
         "version": 1,
         "updatedAt": now.isoformat(timespec="seconds"),
         "source": " · ".join(names) or "LH 청약플러스 (공공데이터포털)",
         "items": sorted(items, key=lambda i: i["postedAt"] or "", reverse=True),
     }
+    if carried:
+        feed["stale"] = [n for n in SOURCE_PREFIX if n in carried]  # 이번에 못 받아 직전 공고를 유지한 출처
+    return feed
+
+
+def load_prev(url: str = PREV_URL) -> list[dict]:
+    """직전에 올린 목록의 공고. 못 받으면 빈 목록 (처음 실행 등)."""
+    try:
+        return list((get_json(url, tries=2, timeout=30) or {}).get("items") or [])
+    except Exception as e:  # noqa: BLE001
+        print(f"직전 목록 못 받음: {e}", file=sys.stderr)
+        return []
 
 
 def main(argv: list[str]) -> int:
@@ -348,30 +389,42 @@ def main(argv: list[str]) -> int:
     if not key:
         print("LH_SERVICE_KEY 환경 변수가 없습니다.", file=sys.stderr)
         return 2
-    # 한 출처가 실패해도 다른 출처로 목록을 만듭니다. 둘 다 비면 실패로 끝나 이전 목록이 남습니다.
+    # 한 출처가 실패해도 다른 출처로 목록을 만들고, 실패한 출처는 직전 목록의 공고를 유지합니다.
+    # 모두 비면 실패로 끝나 이전 목록이 그대로 남습니다.
+    failed: list[str] = []
     try:
         mh_rows = fetch_myhome(key)
     except Exception as e:  # noqa: BLE001
         print(f"마이홈 실패: {e}", file=sys.stderr)
-        mh_rows = []
+        mh_rows, failed = [], failed + ["마이홈포털"]
     try:
         rows = fetch_lh(key)
     except Exception as e:  # noqa: BLE001
         print(f"LH 실패: {e}", file=sys.stderr)
-        rows = []
+        rows, failed = [], failed + ["LH"]
     today = datetime.now(KST).date()
     sh: list[dict] = []
     try:
         sh = sh_items(get_text(SH_RSS, encoding="euc-kr"), today)
     except Exception as e:  # noqa: BLE001
         print(f"SH 실패: {e}", file=sys.stderr)
+        failed.append("SH")
     gh: list[dict] = []
     for code, page in GH_LISTS:
         try:
             gh += gh_items(get_text(f"{GH_BASE}/{code}/{page}"), code, today)
         except Exception as e:  # noqa: BLE001
             print(f"GH {code} 실패: {e}", file=sys.stderr)
-    feed = build(rows, datetime.now(KST), mh_rows, sh, gh)
+            if "GH" not in failed:
+                failed.append("GH")
+    carried: dict[str, list[dict]] = {}
+    if failed:
+        prev = load_prev()
+        carried = {n: carry_over(prev, n, today) for n in failed}
+        kept = ", ".join(f"{n} {len(v)}개" for n, v in carried.items())
+        # GitHub Actions 화면에 노란 경고로 보입니다 (실행은 성공으로 끝나도 놓치지 않도록).
+        print(f"::warning::받기 실패 → 직전 공고 유지: {kept}")
+    feed = build(rows, datetime.now(KST), mh_rows, sh, gh, carried)
     if not feed["items"]:
         print("공고를 하나도 받지 못했습니다. 키 승인 여부와 응답 형식을 확인하세요.", file=sys.stderr)
         return 1
@@ -381,7 +434,8 @@ def main(argv: list[str]) -> int:
     orgs = {}
     for i in feed["items"]:
         orgs[i["org"]] = orgs.get(i["org"], 0) + 1
-    print(f"{out}: 공고 {len(feed['items'])}개 (마이홈 {len(mh_rows)}줄, LH {len(rows)}줄, SH {len(sh)}, GH {len(gh)}) 기관별 {orgs}")
+    stale = f", 직전 유지 {feed['stale']}" if feed.get("stale") else ""
+    print(f"{out}: 공고 {len(feed['items'])}개 (마이홈 {len(mh_rows)}줄, LH {len(rows)}줄, SH {len(sh)}, GH {len(gh)}{stale}) 기관별 {orgs}")
     return 0
 
 

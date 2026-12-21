@@ -152,5 +152,36 @@ class TestShGh(unittest.TestCase):
         self.assertEqual([i["id"] for i in b.merge(a, bb)], ["a", "b2"])
 
 
+class TestCarryOver(unittest.TestCase):
+    """한 출처가 실패하면 직전 목록의 그 출처 공고를 유지 (가짜 공고)"""
+    PREV = [
+        {"id": "mh-1", "title": "[가짜] 마이홈 공고", "org": "LH", "kind": "행복주택", "region": "서울",
+         "targets": ["청년"], "postedAt": "2026-12-18", "applyStart": None, "applyEnd": "2027-01-05", "url": "https://e/1"},
+        {"id": "mh-2", "title": "[가짜] 마감된 마이홈 공고", "org": "LH", "kind": "행복주택", "region": "서울",
+         "targets": [], "postedAt": "2026-12-01", "applyStart": None, "applyEnd": "2026-12-10", "url": "https://e/2"},
+        {"id": "sh-9", "title": "[가짜] SH 공고", "org": "SH", "kind": "", "region": "서울",
+         "targets": [], "postedAt": "2026-12-17", "applyStart": None, "applyEnd": None, "url": "https://e/9"},
+    ]
+
+    def test_only_that_source_and_not_closed(self):
+        from datetime import date
+        kept = b.carry_over(self.PREV, "마이홈포털", date(2026, 12, 21))
+        self.assertEqual([i["id"] for i in kept], ["mh-1"])
+        self.assertEqual(b.carry_over(self.PREV, "LH", date(2026, 12, 21)), [])
+
+    def test_build_marks_stale_and_keeps_items(self):
+        from datetime import date
+        now = datetime(2026, 12, 21, 14, 0, tzinfo=b.KST)
+        carried = {"마이홈포털": b.carry_over(self.PREV, "마이홈포털", date(2026, 12, 21))}
+        feed = b.build([], now, [], sh=[self.PREV[2]], gh=[], carried=carried)
+        self.assertEqual({i["id"] for i in feed["items"]}, {"mh-1", "sh-9"})
+        self.assertEqual(feed["stale"], ["마이홈포털"])
+        self.assertIn("마이홈포털", feed["source"])
+
+    def test_no_stale_key_when_all_ok(self):
+        feed = b.build([], datetime(2026, 12, 21, tzinfo=b.KST), [], sh=[self.PREV[2]])
+        self.assertNotIn("stale", feed)
+
+
 if __name__ == "__main__":
     unittest.main()
